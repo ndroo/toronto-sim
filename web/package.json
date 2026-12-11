@@ -1,6 +1,6 @@
 {
   "name": "toronto-sim",
-  "version": "0.4.0",
+  "version": "0.5.0",
   "private": true,
   "description": "Ride a 3D Toronto built from City of Toronto open data, on your exercise bike's screen.",
   "license": "MIT",

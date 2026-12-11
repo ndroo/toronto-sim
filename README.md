@@ -20,11 +20,12 @@ drives the bike, and an AI rival (GHOST.AI) races you to the finish.
 - **A new route every ride:** start from your home address, a random street, or a
   popular spot (Union Station, Kensington Market, the Distillery...), then pick 3, 5 or 8 km,
   ending at a landmark or looping back to where you started.
-- **Traffic:** cars that respect one-way streets and brake for you, pedestrians on the
-  sidewalks, streetcars on the real tracks.
+- **Traffic:** cars that respect one-way streets, give you room, wait at corners and turn
+  through real intersections; pedestrians on the sidewalks; streetcars on the real tracks.
 - **Local colour:** real business names on storefronts, public art with title and artist,
   and raccoons raiding green bins (+50 points if you spot one).
-- **A race:** GHOST.AI matches your recent effort. Draft behind it for 30% less drag.
+- **A race:** GHOST.AI matches your effort over the last few seconds (Easy, Even or Hard)
+  and eases off or digs in to keep it close. Draft behind it for 30% less drag.
   "Pedal to start" means nobody moves until you do.
 - **Challenges:** ride through the blue arches while holding a cadence, power, resistance
   or speed target.

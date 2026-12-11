@@ -13,7 +13,7 @@ const isAndroid = /Android/i.test(navigator.userAgent);
 if (!NEON) document.body.classList.add('city');
 
 // ---------------- settings (persisted on the device) ----------------
-const S = Object.assign({ look: 'city', start: 'home', place: 'Union Station', km: 5, loop: false, commentary: 'all', voice: true, home: null, pedalStart: true },
+const S = Object.assign({ look: 'city', start: 'home', place: 'Union Station', km: 5, loop: false, commentary: 'all', voice: true, home: null, pedalStart: true, rival: 'even' },
   (() => { try { return JSON.parse(localStorage.getItem('tsim.settings') || '{}'); } catch (e) { return {}; } })());
 if (!S.home) { const h = findAddress(D, DEFAULT_HOME); if (h && h.label) S.home = h; }
 const save = () => localStorage.setItem('tsim.settings', JSON.stringify(S));
@@ -119,9 +119,11 @@ const G = {
   running: false, done: false, t: 0, s: 3, v: 0, dist: 0, score: 0, streak: 0, synced: 0, judged: 0,
   ema: { cad: 75, pow: 120, res: 35, spd: 24 }, powSum: 0, firstPerson: params.has('fp'),
   ghost: { s: 4, v: 0, p: 120, lastAhead: true, overtakes: 0 }, nextBanter: 25, lmSeen: new Set(), raccoons: 0, paused: false,
-  waiting: false, waitT: 0, // "pedal to start": nobody moves until the rider pedals
+  waiting: false, waitT: 0, pRecent: 110, // "pedal to start": nobody moves until the rider pedals
 };
 if (params.has('at')) { G.s = +params.get('at'); G.ghost.s = G.s + 20; }
+// rival difficulty: k = share of your recent power; band = metres of gap that halve/double its effort (smaller = stronger pull)
+const RIVAL = { easy: { k: 0.88, band: 300 }, even: { k: 1.0, band: 400 }, hard: { k: 1.12, band: 800 } };
 const M = 52 /* game-feel effective mass */, CRR = 0.0045, CDA = 0.32, RHO = 1.2;
 function stepBike(state, power, dt, draft = 0) {
   const v = Math.max(state.v, 0.5);
@@ -262,7 +264,7 @@ const audio = {
 // ---------------- settings UI ----------------
 const seg = (id, val) => { for (const b of $(id).querySelectorAll('button')) b.classList.toggle('on', b.dataset.v === String(val)); };
 function syncSettingsUI() {
-  seg('optStart', S.start); seg('optKm', S.km); seg('optLoop', S.loop); seg('optAi', S.commentary); seg('optVoice', S.voice); seg('optLook', S.look); seg('optPedal', S.pedalStart);
+  seg('optStart', S.start); seg('optKm', S.km); seg('optLoop', S.loop); seg('optAi', S.commentary); seg('optVoice', S.voice); seg('optLook', S.look); seg('optPedal', S.pedalStart); seg('optRival', S.rival);
   $('aiBtn').textContent = `AI: ${{ all: 'ON', city: 'LANDMARKS', off: 'OFF' }[S.commentary]}`;
   $('homeTxt').textContent = S.home ? S.home.label : 'not set';
 }
@@ -283,7 +285,7 @@ function replan(fresh) {
 }
 sel.onchange = () => { S.place = sel.value; S.start = 'place'; replan(true); };
 for (const [id, key, conv, kind] of [['optStart', 'start', v => v, 'route'], ['optKm', 'km', Number, 'route'], ['optLoop', 'loop', v => v === 'true', 'route'],
-  ['optAi', 'commentary', v => v], ['optVoice', 'voice', v => v === 'true'], ['optPedal', 'pedalStart', v => v === 'true'], ['optLook', 'look', v => v, 'look']]) {
+  ['optAi', 'commentary', v => v], ['optVoice', 'voice', v => v === 'true'], ['optPedal', 'pedalStart', v => v === 'true'], ['optRival', 'rival', v => v], ['optLook', 'look', v => v, 'look']]) {
   for (const b of $(id).querySelectorAll('button')) b.onclick = () => {
     const v = conv(b.dataset.v); if (S[key] === v) return; S[key] = v;
     if (key === 'start' && v === 'home' && !S.home) { S.start = 'random'; $('homeIn').focus(); }
@@ -379,8 +381,13 @@ function update(dt) {
   }
   if (G.running && !G.done && !G.paused && !G.waiting) {
     G.t += dt;
-    const gTarget = G.t < 20 ? 125 : Math.min(360, Math.max(90, G.ema.pow * 1.05));
-    G.ghost.p += (gTarget - G.ghost.p) * Math.min(1, dt / 8);
+    // GHOST.AI matches your effort over the last ~10 s (stops included), times the difficulty,
+    // with a rubber band: it eases off when it is well ahead and digs in when it falls behind.
+    G.pRecent += (sensors.power - G.pRecent) * Math.min(1, dt / 10);
+    const R = RIVAL[S.rival] || RIVAL.even, gapNow = G.ghost.s - G.s;
+    const band = 1 - Math.max(-80, Math.min(150, gapNow)) / R.band;
+    const gTarget = Math.min(420, Math.max(45, G.pRecent * R.k * band));
+    G.ghost.p += (gTarget - G.ghost.p) * Math.min(1, dt / 4);
     const gap = G.ghost.s - G.s;
     const draft = gap > 1.5 && gap < 9 ? 0.3 : 0;
     stepBike(G, sensors.power, dt, draft);

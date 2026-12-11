@@ -60,6 +60,17 @@ export class Traffic {
       if (cls >= 1 && cls <= 3) this.roads.push(rt);
       this.walks.push(rt);
     }
+    // street segments by 20 m cell, so a car reaching the end of one OSM way can turn into any
+    // street that meets it there: another way's end, or the middle of a crossing street (T-junctions)
+    this.segs = new Map();
+    for (const r of this.roads) for (let i = 1; i < r.n; i++) {
+      const n = Math.ceil(Math.hypot(r.x[i] - r.x[i - 1], r.z[i] - r.z[i - 1]) / 15) + 1, seen = new Set();
+      for (let k = 0; k <= n; k++) {
+        const key = `${Math.floor((r.x[i - 1] + (r.x[i] - r.x[i - 1]) * k / n) / 20)},${Math.floor((r.z[i - 1] + (r.z[i] - r.z[i - 1]) * k / n) / 20)}`;
+        if (seen.has(key)) continue; seen.add(key);
+        if (!this.segs.has(key)) this.segs.set(key, []); this.segs.get(key).push([r, i]);
+      }
+    }
     // road-surface lookup so sidewalk walkers never stand in a traffic lane
     this.rh = new Map();
     for (const r of this.walks) if (r.cls >= 1 && r.cls <= 3) for (let i = 1; i < r.n; i++) {
@@ -114,6 +125,36 @@ export class Traffic {
     return false;
   }
 
+  laneSide(r, dir) {
+    const w = ROAD_W[r.cls];
+    if (r.ow) return (Math.random() < 0.5 ? -1 : 1) * w / 4;
+    return r.cls === 3 && Math.random() < 0.5 ? w / 2 - 3.4 : Math.min(2.0, w / 4 + 0.2);
+  }
+
+  // at the end of its street: turn into a street that meets it (never the wrong way up a one-way)
+  continueCar(car) {
+    const i = car.dir > 0 ? car.r.n - 1 : 0, x = car.r.x[i], z = car.r.z[i];
+    const best = new Map(), cx = Math.floor(x / 20), cz = Math.floor(z / 20);
+    for (let gx = -1; gx <= 1; gx++) for (let gz = -1; gz <= 1; gz++) for (const [r, j] of this.segs.get(`${cx + gx},${cz + gz}`) || []) {
+      if (r === car.r) continue;
+      const ax = r.x[j - 1], az = r.z[j - 1], dx = r.x[j] - ax, dz = r.z[j] - az, L2 = dx * dx + dz * dz || 1e-9;
+      const t = Math.max(0, Math.min(1, ((x - ax) * dx + (z - az) * dz) / L2)), d = Math.hypot(x - ax - t * dx, z - az - t * dz);
+      if (d < 8 && (!best.has(r) || best.get(r).d > d)) best.set(r, { d, s: r.s[j - 1] + t * Math.sqrt(L2) });
+    }
+    const opts = [];
+    for (const [r, { s }] of best) for (const dir of [1, -1]) {
+      if (dir < 0 && r.ow) continue;
+      const s0 = s + dir * 3; if (s0 < 2 || s0 > r.len - 2 || (dir > 0 ? r.len - s0 : s0) < 12) continue;
+      r.dir(s0, this.d); const turn = this.d.x * dir * car.fx + this.d.z * dir * car.fz;
+      if (turn > -0.5) opts.push({ r, dir, s: s0, w: turn > 0.7 ? 3 : 1 }); // no U-turns; prefer straight on
+    }
+    if (!opts.length) return false;
+    let pick = Math.random() * opts.reduce((a, o) => a + o.w, 0), o = opts[0];
+    for (const c of opts) { pick -= c.w; if (pick <= 0) { o = c; break; } }
+    car.r = o.r; car.dir = o.dir; car.s = o.s; car.side = this.laneSide(o.r, o.dir);
+    return true;
+  }
+
   onRoad(x, z) {
     for (let gx = -1; gx <= 1; gx++) for (let gz = -1; gz <= 1; gz++) for (const [a, b, hw] of this.rh.get(`${Math.floor(x / 20) + gx},${Math.floor(z / 20) + gz}`) || []) {
       const dx = b[0] - a[0], dz = b[1] - a[1], L2 = dx * dx + dz * dz || 1e-9, t = Math.max(0, Math.min(1, ((x - a[0]) * dx + (z - a[1]) * dz) / L2));
@@ -128,17 +169,20 @@ export class Traffic {
     let spawns = 3;
     for (const car of this.cars) {
       if (!car.alive) {
-        if (spawns-- > 0 && this.spawn(car, this.roads, px, pz)) {
-          car.cruise = 8 + Math.random() * 6; car.v = car.cruise;
-          const w = ROAD_W[car.r.cls];
-          if (car.r.ow) { car.dir = 1; car.side = (Math.random() < 0.5 ? -1 : 1) * w / 4; }   // one-way: right direction, either lane
-          else { car.dir = Math.random() < 0.5 ? 1 : -1; car.side = car.r.cls === 3 && Math.random() < 0.5 ? w / 2 - 3.4 : Math.min(2.0, w / 4 + 0.2); }
+        // appear well away from the rider, or behind them, so nobody sees a car pop into existence
+        if (spawns-- > 0 && this.spawn(car, this.roads, px, pz, 90, 300)) {
+          const p = car.r.pos(car.s, this.tmp), ahead = (p.x - px) * riderDir.x + (p.z - pz) * riderDir.z;
+          if (ahead > 0 && Math.hypot(p.x - px, p.z - pz) < 220) { car.alive = false; continue; }
+          car.cruise = 8 + Math.random() * 6; car.v = car.cruise; car.off = 0; car.passSide = 0; car.parked = false;
+          car.dir = car.r.ow ? 1 : (Math.random() < 0.5 ? 1 : -1);
+          car.side = this.laneSide(car.r, car.dir);
         }
         continue;
       }
       car.r.pos(car.s, this.tmp); car.r.dir(car.s, this.d);
       const fx = this.d.x * car.dir, fz = this.d.z * car.dir;
-      car.x = this.tmp.x - this.d.z * car.side * car.dir; car.z = this.tmp.z + this.d.x * car.side * car.dir;
+      const side = car.side + car.off; // off: temporary swerve to give the rider room
+      car.x = this.tmp.x - this.d.z * side * car.dir; car.z = this.tmp.z + this.d.x * side * car.dir;
       car.fx = fx; car.fz = fz;
     }
     for (const car of this.cars) {
@@ -149,13 +193,47 @@ export class Traffic {
         const rx = ox - car.x, rz = oz - car.z, along = rx * car.fx + rz * car.fz, lat = Math.abs(rx * car.fz - rz * car.fx);
         if (along > 0 && along < 14 + len && lat < 1.9 && (hx * car.fx + hz * car.fz) > 0.3) target = Math.min(target, along < 5 + len ? 0 : Math.max(0, ov - 0.3));
       };
-      check(px, pz, riderV, riderDir.x, riderDir.z, 1);
-      if (ghost) check(ghost.position.x, ghost.position.z, riderV, riderDir.x, riderDir.z, 1);
       for (const o of this.cars) if (o !== car && o.alive) check(o.x, o.z, o.v, o.fx, o.fz, 3.5);
-      car.v += Math.max(-7 * dt, Math.min(2.5 * dt, target - car.v));
+      // give cyclists room, whichever way they are going: swerve out to 2.4 m of clearance (sticking
+      // to the side it picked, so it never cuts back through them mid-pass) and, until there is room,
+      // follow at their speed (same direction) or stop (oncoming or crossing)
+      let want = 0, near = false;
+      const same = (riderDir.x * car.fx + riderDir.z * car.fz) > 0.7;
+      for (const o of ghost ? [rider, ghost] : [rider]) {
+        const rx = o.position.x - car.x, rz = o.position.z - car.z, along = rx * car.fx + rz * car.fz;
+        if (along < -7 || along > (same ? 40 : 60)) continue;
+        const lat = -rx * car.fz + rz * car.fx;          // same axis as car.side
+        const base = lat + car.off;                       // cyclist relative to the car's own lane
+        if (Math.abs(base) < 2.4 || (car.passSide && along < 6 && Math.abs(base) < 3.2)) {
+          near = true;
+          if (!car.passSide) car.passSide = base >= 0 ? -1 : 1;   // pass on the far side, then stay there
+          const w = base + car.passSide * 2.4;
+          if (Math.abs(w) > Math.abs(want) || Math.sign(w) !== Math.sign(want)) want = car.passSide > 0 ? Math.max(want, w) : Math.min(want, w);
+        }
+        if (along > 0 && Math.abs(lat) < 2.0)
+          target = Math.min(target, same ? (along < 4 ? Math.max(0, riderV - 2) : along < 10 ? Math.max(0, riderV - 0.3) : Math.max(riderV, 4)) : (along < 16 ? 0 : 3));
+      }
+      if (!near) car.passSide = 0;
+      want = Math.max(-3.4, Math.min(3.4, want));
+      car.off += Math.max(-2.4 * dt, Math.min(2.4 * dt, want - car.off));
+      if (car.parked) target = 0;
+      // yield at the corner: stop at the stop line (~10 m back) while the rider is near the junction
+      const toEnd = car.dir > 0 ? car.r.len - car.s : car.s, ei = car.dir > 0 ? car.r.n - 1 : 0;
+      const yieldNow = toEnd < 24 && Math.hypot(car.r.x[ei] - px, car.r.z[ei] - pz) < 32;
+      if (yieldNow) target = Math.min(target, Math.max(0, (toEnd - 10) * 0.8));
+      car.v += Math.max(-9 * dt, Math.min(2.5 * dt, target - car.v));
       car.s += car.v * car.dir * dt;
-      const far = Math.hypot(car.x - px, car.z - pz) > 330;
-      if (car.s < 2 || car.s > car.r.len - 2 || far) { car.alive = false; car.x = undefined; }
+      if (yieldNow) car.s = car.dir > 0 ? Math.min(car.s, car.r.len - 10) : Math.max(car.s, 10);
+      if (car.dir > 0 ? car.s > car.r.len - 2 : car.s < 2) {
+        // carry on into the next street; only disappear when out of sight (far away)
+        if (!this.continueCar(car)) {
+          const dist = Math.hypot(car.x - px, car.z - pz);
+          if (dist > 200) { car.alive = false; car.x = undefined; continue; }
+          if (car.r.ow) { car.parked = true; car.s = car.dir > 0 ? car.r.len - 2 : 2; } // nowhere to go in view: pull over and wait
+          else { car.dir = -car.dir; car.side = this.laneSide(car.r, car.dir); }       // dead end: turn around
+        }
+      }
+      if (Math.hypot(car.x - px, car.z - pz) > (car.parked ? 200 : 340)) { car.alive = false; car.x = undefined; }
     }
     const sc = this.sc;
     this.cars.forEach((car, i) => {
