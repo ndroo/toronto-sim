@@ -100,7 +100,7 @@ const riderDir = { x: 0, z: 0 };
 // real business signs, public art and raccoons
 const signs = makeSigns(scene, route, buildings);
 const artworks = makeArt(scene, route, buildings, textSprite);
-const raccoons = new Raccoons(scene, traffic.walks || []);
+const raccoons = new Raccoons(scene, traffic.walks || [], (x, z) => traffic.onRoad(x, z));
 
 // ---------------- challenge arches ----------------
 const sensors = new Sensors();
@@ -119,7 +119,7 @@ const G = {
   running: false, done: false, t: 0, s: 3, v: 0, dist: 0, score: 0, streak: 0, synced: 0, judged: 0,
   ema: { cad: 75, pow: 120, res: 35, spd: 24 }, powSum: 0, firstPerson: params.has('fp'),
   ghost: { s: 4, v: 0, p: 120, lastAhead: true, overtakes: 0 }, nextBanter: 25, lmSeen: new Set(), raccoons: 0, paused: false,
-  waiting: false, waitT: 0, pRecent: 110, // "pedal to start": nobody moves until the rider pedals
+  waiting: false, waitT: 0, pRecent: 110, dodge: 0, // "pedal to start": nobody moves until the rider pedals
 };
 if (params.has('at')) { G.s = +params.get('at'); G.ghost.s = G.s + 20; }
 // rival difficulty: k = share of your recent power; band = metres of gap that halve/double its effort (smaller = stronger pull)
@@ -364,6 +364,24 @@ const camTarget = new THREE.Vector3(), camLook = new THREE.Vector3(), lookCur = 
 let last = performance.now(), fpsAcc = 0, fpsN = 0, fpsShown = 0, perfCheck = 0;
 const camPos = route.at(0, route.lane(0), 3).clone();
 
+// go round slower or stopped cars in our lane, always on their left, then ease back to the curb lane
+const dodgeD = {}, dodgeP = new THREE.Vector3();
+function steerAroundCars(dt) {
+  route.dir(G.s, dodgeD); const b = route.at(G.s, route.lane(G.s), 0, dodgeP), dx = dodgeD.x, dz = dodgeD.z;
+  let want = 0;
+  for (const c of traffic.cars) {
+    if (!c.alive || c.x === undefined) continue;
+    const ox = c.x - b.x, oz = c.z - b.z, along = ox * dx + oz * dz;
+    if (along < -3.5 || along > 25) continue;
+    const cos = c.fx * dx + c.fz * dz; if (cos < -0.7) continue;      // oncoming: it moves over for us
+    if (along > 3 && c.v * cos > G.v - 0.3) continue;                    // pulling away: nothing to pass
+    const lat = -ox * dz + oz * dx;                                      // + = right of our line
+    if (Math.abs(lat) < 2.0 || Math.abs(lat - G.dodge) < 2.0) want = Math.min(want, lat - 2.1);
+  }
+  want = Math.max(-3.6, want);
+  const rate = want < G.dodge ? 1.4 : 0.8;
+  G.dodge += Math.max(-rate * dt, Math.min(rate * dt, want - G.dodge));
+}
 function placeOn(obj, r, s, side) {
   const p = r.at(s, side), d = r.dir(s);
   obj.position.copy(p); obj.rotation.y = Math.atan2(-d.x, -d.z);
@@ -463,7 +481,8 @@ function update(dt) {
   // ---- world animation ----
   const t = (U.uTime.value += dt);
   G.s = Math.min(G.s, route.len);
-  placeOn(rider, route, G.s, route.lane(G.s));
+  steerAroundCars(dt);
+  placeOn(rider, route, G.s, route.lane(G.s) + G.dodge);
   placeOn(ghost, route, G.ghost.s, route.lane(G.ghost.s) - 1.5);
   ghostLabel.position.copy(ghost.position).y += 2.5;
   animateRider(rider, dt, G.v, sensors.cadence);
@@ -485,11 +504,11 @@ function update(dt) {
 
   // ---- camera ----
   if (G.firstPerson) {
-    camTarget.copy(route.at(G.s + 0.4, route.lane(G.s), 1.55));
-    camLook.copy(route.at(G.s + 25, route.lane(G.s + 25), 1.2));
+    camTarget.copy(route.at(G.s + 0.4, route.lane(G.s) + G.dodge, 1.55));
+    camLook.copy(route.at(G.s + 25, route.lane(G.s + 25) + G.dodge * 0.5, 1.2));
   } else {
     const speedPull = Math.min(3, G.v * 0.12);
-    camTarget.copy(route.at(G.s - 6.5 - speedPull, route.lane(G.s - 6.5), 3.0));
+    camTarget.copy(route.at(G.s - 6.5 - speedPull, route.lane(G.s - 6.5) + G.dodge * 0.7, 3.0));
     camLook.copy(route.at(G.s + 14, route.lane(G.s + 14), 1.0));
   }
   if (!G.running) { // attract-mode orbit

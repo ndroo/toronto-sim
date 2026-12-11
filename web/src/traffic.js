@@ -194,19 +194,23 @@ export class Traffic {
         if (along > 0 && along < 14 + len && lat < 1.9 && (hx * car.fx + hz * car.fz) > 0.3) target = Math.min(target, along < 5 + len ? 0 : Math.max(0, ov - 0.3));
       };
       for (const o of this.cars) if (o !== car && o.alive) check(o.x, o.z, o.v, o.fx, o.fz, 3.5);
-      // give cyclists room, whichever way they are going: swerve out to 2.4 m of clearance (sticking
-      // to the side it picked, so it never cuts back through them mid-pass) and, until there is room,
-      // follow at their speed (same direction) or stop (oncoming or crossing)
+      // give cyclists room: overtake on the LEFT (never via the curb), oncoming cars edge to their own
+      // curb, crossing cars go round the far side. Each sticks to the side it picked, so it never cuts
+      // back through a rider mid-pass. A car the rider is catching up to does nothing: the rider goes
+      // round it (main.js). Until there is room: follow at the rider's speed, or stop.
       let want = 0, near = false;
-      const same = (riderDir.x * car.fx + riderDir.z * car.fz) > 0.7;
+      const cosD = riderDir.x * car.fx + riderDir.z * car.fz, same = cosD > 0.7, onc = cosD < -0.7;
+      let riderBehind = false;
       for (const o of ghost ? [rider, ghost] : [rider]) {
         const rx = o.position.x - car.x, rz = o.position.z - car.z, along = rx * car.fx + rz * car.fz;
-        if (along < -7 || along > (same ? 40 : 60)) continue;
-        const lat = -rx * car.fz + rz * car.fx;          // same axis as car.side
+        if (o === rider && same && along < 0 && along > -60) riderBehind = true;
+        if (along < -7 || along > (same ? 28 : 60)) continue;
+        if (same && along < 0 && !car.passSide) continue;  // they're behind us: their job to pass
+        const lat = -rx * car.fz + rz * car.fx;          // same axis as car.side (+ = car's right)
         const base = lat + car.off;                       // cyclist relative to the car's own lane
         if (Math.abs(base) < 2.4 || (car.passSide && along < 6 && Math.abs(base) < 3.2)) {
           near = true;
-          if (!car.passSide) car.passSide = base >= 0 ? -1 : 1;   // pass on the far side, then stay there
+          if (!car.passSide) car.passSide = same ? -1 : onc ? 1 : base >= 0 ? -1 : 1;
           const w = base + car.passSide * 2.4;
           if (Math.abs(w) > Math.abs(want) || Math.sign(w) !== Math.sign(want)) want = car.passSide > 0 ? Math.max(want, w) : Math.min(want, w);
         }
@@ -215,11 +219,12 @@ export class Traffic {
       }
       if (!near) car.passSide = 0;
       want = Math.max(-3.4, Math.min(3.4, want));
-      car.off += Math.max(-2.4 * dt, Math.min(2.4 * dt, want - car.off));
+      car.off += Math.max(-1.6 * dt, Math.min(1.6 * dt, want - car.off));
       if (car.parked) target = 0;
-      // yield at the corner: stop at the stop line (~10 m back) while the rider is near the junction
+      // yield at the corner: stop at the stop line (~10 m back) while the rider is near the junction,
+      // unless the rider is just following us along the same street
       const toEnd = car.dir > 0 ? car.r.len - car.s : car.s, ei = car.dir > 0 ? car.r.n - 1 : 0;
-      const yieldNow = toEnd < 24 && Math.hypot(car.r.x[ei] - px, car.r.z[ei] - pz) < 32;
+      const yieldNow = !riderBehind && toEnd < 24 && Math.hypot(car.r.x[ei] - px, car.r.z[ei] - pz) < 32;
       if (yieldNow) target = Math.min(target, Math.max(0, (toEnd - 10) * 0.8));
       car.v += Math.max(-9 * dt, Math.min(2.5 * dt, target - car.v));
       car.s += car.v * car.dir * dt;

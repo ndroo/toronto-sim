@@ -221,7 +221,8 @@ function raccoonGeo() { // faces -z
 const binGeo = () => boxGeo([[0.6, 0.9, 0.7, 0, 0.45, 0, 0x2f7d3b], [0.64, 0.08, 0.74, 0, 0.94, 0, 0x26262a]]);
 
 export class Raccoons {
-  constructor(scene, walks, n = 10) {
+  constructor(scene, walks, onRoad = () => false, n = 10) {
+    this.onRoad = onRoad;
     this.walks = walks.filter(r => r.cls <= 1 || r.cls === 4);
     const mat = NEON ? new THREE.MeshBasicMaterial({ vertexColors: true }) : new THREE.MeshLambertMaterial({ vertexColors: true });
     this.mesh = new THREE.InstancedMesh(raccoonGeo(), mat, n); this.bins = new THREE.InstancedMesh(binGeo(), mat, n);
@@ -242,6 +243,7 @@ export class Raccoons {
           dir: Math.random() < 0.5 ? 1 : -1, v: 0, timer: 1 + Math.random() * 3, seen: false, cross: Math.random() < 0.25, crossT: 0 });
         r.w.pos(r.s, this.tmp); r.w.dir(r.s, this.d); // the green bin it came from stays put
         r.bx = this.tmp.x - this.d.z * r.side * 1.12; r.bz = this.tmp.z + this.d.x * r.side * 1.12; r.byaw = Math.atan2(this.d.x, this.d.z);
+        if (this.onRoad(r.bx, r.bz) || this.onRoad(this.tmp.x - this.d.z * r.side, this.tmp.z + this.d.x * r.side)) { r.alive = false; this.mesh.setMatrixAt(i, zero); this.bins.setMatrixAt(i, zero); return; } // bins live on the sidewalk
       }
       // behaviour: rummage, scurry, (sometimes) dash across the road in front of you
       r.timer -= dt;
