@@ -1,0 +1,3 @@
+# Only needed for tools/extract_massing3d.py (City of Toronto 3D massing -> roofs and walls)
+fiona>=1.9
+shapely>=2.0

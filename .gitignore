@@ -1,0 +1,18 @@
+# dependencies and build output
+node_modules/
+web/dist/
+android/build/
+
+# signing keys (build.sh makes a local debug key on first build; never commit one)
+*.keystore
+*.jks
+
+# raw downloads (GBs) and intermediate extracts: rebuild with tools/fetch-*.{mjs,sh}
+tools/raw/
+tools/.venv/
+
+# local dev
+.claude/
+samples/
+.DS_Store
+*.log
